@@ -2,6 +2,7 @@ package tcp
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"net/netip"
 
@@ -16,6 +17,21 @@ var (
 	ErrInvalidHandshakeSequence = errors.New("invalid handshake sequence")
 	ErrHandshakePayload         = errors.New("handshake segment contains payload")
 )
+
+func marshalHandshakeSegment(src, dst netip.Addr, header TCPHeader) ([]byte, error) {
+	segment, err := MarshalTCPSegment(header, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	checksum, err := CalculateTCPChecksum(src, dst, segment)
+	if err != nil {
+		return nil, err
+	}
+
+	binary.BigEndian.PutUint16(segment[16:18], checksum)
+	return segment, nil
+}
 
 func sequenceAfter(sequence uint32, count uint32) uint32 {
 	return sequence + count
@@ -35,6 +51,7 @@ func validHandshakeSegment(header TCPHeader, payload []byte) error {
 func (c *Connection) Dial(
 	ctx context.Context,
 	packetTransport transport.PacketTransport,
+	localAddress netip.Addr,
 	remoteAddress netip.Addr,
 	remotePort uint16,
 	initialSequence uint32,
@@ -47,14 +64,14 @@ func (c *Connection) Dial(
 	c.SendUnacknowledged = initialSequence
 	c.SendNext = sequenceAfter(initialSequence, 1)
 
-	syn, err := MarshalTCPSegment(TCPHeader{
+	syn, err := marshalHandshakeSegment(localAddress, remoteAddress, TCPHeader{
 		SourcePort:      c.LocalPort,
 		DestinationPort: c.RemotePort,
 		SequenceNumber:  initialSequence,
 		DataOffset:      5,
 		Flags:           FlagSYN,
 		WindowSize:      4096,
-	}, nil)
+	})
 	if err != nil {
 		return err
 	}
@@ -75,6 +92,10 @@ func (c *Connection) Dial(
 			return err
 		}
 
+		if err := VerifyTCPChecksum(packet.Source, packet.Destination, packet.Segment); err != nil {
+			return err
+		}
+
 		header, payload, err := ParseTCPSegment(packet.Segment)
 		if err != nil {
 			return err
@@ -83,7 +104,6 @@ func (c *Connection) Dial(
 		if err := validHandshakeSegment(header, payload); err != nil {
 			return err
 		}
-
 		if header.SourcePort != c.RemotePort || header.DestinationPort != c.LocalPort {
 			return ErrUnexpectedHandshakePorts
 		}
@@ -100,7 +120,7 @@ func (c *Connection) Dial(
 		serverSequence := header.SequenceNumber
 		c.ReceiveNext = sequenceAfter(serverSequence, 1)
 
-		ack, err := MarshalTCPSegment(TCPHeader{
+		ack, err := marshalHandshakeSegment(localAddress, remoteAddress, TCPHeader{
 			SourcePort:      c.LocalPort,
 			DestinationPort: c.RemotePort,
 			SequenceNumber:  c.SendNext,
@@ -108,7 +128,7 @@ func (c *Connection) Dial(
 			DataOffset:      5,
 			Flags:           FlagACK,
 			WindowSize:      4096,
-		}, nil)
+		})
 		if err != nil {
 			return err
 		}
@@ -142,11 +162,14 @@ func (c *Connection) Accept(
 			return err
 		}
 
+		if err := VerifyTCPChecksum(packet.Source, packet.Destination, packet.Segment); err != nil {
+			return err
+		}
+
 		header, payload, err := ParseTCPSegment(packet.Segment)
 		if err != nil {
 			return err
 		}
-
 		if err := validHandshakeSegment(header, payload); err != nil {
 			return err
 		}
@@ -164,7 +187,7 @@ func (c *Connection) Accept(
 		c.RemotePort = header.SourcePort
 		c.ReceiveNext = sequenceAfter(clientSequence, 1)
 
-		synAck, err := MarshalTCPSegment(TCPHeader{
+		synAck, err := marshalHandshakeSegment(localAddress, packet.Source, TCPHeader{
 			SourcePort:      c.LocalPort,
 			DestinationPort: c.RemotePort,
 			SequenceNumber:  c.SendUnacknowledged,
@@ -172,7 +195,7 @@ func (c *Connection) Accept(
 			DataOffset:      5,
 			Flags:           FlagSYN | FlagACK,
 			WindowSize:      4096,
-		}, nil)
+		})
 		if err != nil {
 			return err
 		}
@@ -194,6 +217,10 @@ func (c *Connection) Accept(
 			return err
 		}
 
+		if err := VerifyTCPChecksum(packet.Source, packet.Destination, packet.Segment); err != nil {
+			return err
+		}
+
 		header, payload, err := ParseTCPSegment(packet.Segment)
 		if err != nil {
 			return err
@@ -210,7 +237,7 @@ func (c *Connection) Accept(
 		// Duplicate SYN: resend SYN-ACK.
 		if header.Flags == FlagSYN &&
 			header.SequenceNumber == sequenceBefore(c.ReceiveNext, 1) {
-			synAck, err := MarshalTCPSegment(TCPHeader{
+			synAck, err := marshalHandshakeSegment(localAddress, packet.Source, TCPHeader{
 				SourcePort:      c.LocalPort,
 				DestinationPort: c.RemotePort,
 				SequenceNumber:  c.SendUnacknowledged,
@@ -218,7 +245,7 @@ func (c *Connection) Accept(
 				DataOffset:      5,
 				Flags:           FlagSYN | FlagACK,
 				WindowSize:      4096,
-			}, nil)
+			})
 			if err != nil {
 				return err
 			}
