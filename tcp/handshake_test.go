@@ -34,6 +34,7 @@ func TestThreeWayHandshake(t *testing.T) {
 	err := client.Dial(
 		ctx,
 		clientTransport,
+		clientAddress,
 		serverAddress,
 		80,
 		1000,
