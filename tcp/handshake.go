@@ -117,6 +117,7 @@ func (c *Connection) Dial(
 			return ErrInvalidHandshakeACK
 		}
 
+		c.SendUnacknowledged = header.Acknowledgment
 		serverSequence := header.SequenceNumber
 		c.ReceiveNext = sequenceAfter(serverSequence, 1)
 
