@@ -52,3 +52,20 @@ func (t *RawTCPTransport) Close() error {
 	}
 	return nil
 }
+func (t *RawTCPTransport) Send(packet Packet) error {
+	if !packet.Destination.Is4() {
+		return fmt.Errorf(
+			"destination address %s is not IPv4",
+			packet.Destination,
+		)
+	}
+
+	destination := &syscall.SockaddrInet4{
+		Addr: packet.Destination.As4(),
+	}
+	if err := syscall.Sendto(t.fd, packet.Segment, 0, destination); err != nil {
+		return fmt.Errorf("send TCP segment to %s: %w", packet.Destination, err)
+	}
+
+	return nil
+}
