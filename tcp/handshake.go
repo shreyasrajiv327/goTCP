@@ -60,6 +60,8 @@ func (c *Connection) Dial(
 		return ErrUnexpectedHandshakeState
 	}
 
+	c.localAddress = localAddress
+	c.remoteAddress = remoteAddress
 	c.RemotePort = remotePort
 	c.SendUnacknowledged = initialSequence
 	c.SendNext = sequenceAfter(initialSequence, 1)
@@ -186,6 +188,8 @@ func (c *Connection) Accept(
 
 		clientSequence := header.SequenceNumber
 		c.RemotePort = header.SourcePort
+		c.localAddress = localAddress
+		c.remoteAddress = packet.Source
 		c.ReceiveNext = sequenceAfter(clientSequence, 1)
 
 		synAck, err := marshalHandshakeSegment(localAddress, packet.Source, TCPHeader{

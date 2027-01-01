@@ -39,17 +39,17 @@ func TestRawTCPInterContainerSmoke(t *testing.T) {
 	}
 }
 
-func TestRawTCPInterContainerHandshake(t *testing.T) {
+func TestRawTCPInterContainerDataTransfer(t *testing.T) {
 	localAddress := findLocalIPv4(t)
 
 	switch os.Getenv("RAW_TCP_ROLE") {
 	case "server":
-		runRawHandshakeServer(t, localAddress)
+		runRawDataServer(t, localAddress)
 	case "client":
 		serverAddress := findRemoteIPv4(t, "raw-server")
-		runRawHandshakeClient(t, localAddress, serverAddress)
+		runRawDataClient(t, localAddress, serverAddress)
 	default:
-		t.Skip("set RAW_TCP_ROLE to server or client to run the Linux handshake test")
+		t.Skip("set RAW_TCP_ROLE to server or client to run the Linux data-transfer test")
 	}
 }
 
@@ -226,9 +226,9 @@ func runRawSmokeClient(t *testing.T, localAddress, serverAddress netip.Addr) {
 	}
 }
 
-func runRawHandshakeServer(t *testing.T, localAddress netip.Addr) {
+func runRawDataServer(t *testing.T, localAddress netip.Addr) {
 	packetTransport := openSmokeTransport(t, localAddress)
-	fmt.Println("raw-handshake server ready")
+	fmt.Println("raw-data server ready")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -250,9 +250,21 @@ func runRawHandshakeServer(t *testing.T, localAddress netip.Addr) {
 	if connection.SendUnacknowledged != 5001 {
 		t.Errorf("server SendUnacknowledged = %d, want 5001", connection.SendUnacknowledged)
 	}
+
+	payload, err := connection.ReceiveData(ctx, packetTransport)
+	if err != nil {
+		t.Fatalf("ReceiveData() over raw transport: %v", err)
+	}
+	if string(payload) != rawSmokePing {
+		t.Fatalf("received payload = %q, want %q", payload, rawSmokePing)
+	}
+	if connection.ReceiveNext != 1001+uint32(len(rawSmokePing)) {
+		t.Errorf("server ReceiveNext after data = %d, want %d",
+			connection.ReceiveNext, 1001+uint32(len(rawSmokePing)))
+	}
 }
 
-func runRawHandshakeClient(t *testing.T, localAddress, serverAddress netip.Addr) {
+func runRawDataClient(t *testing.T, localAddress, serverAddress netip.Addr) {
 	packetTransport := openSmokeTransport(t, localAddress)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -281,5 +293,28 @@ func runRawHandshakeClient(t *testing.T, localAddress, serverAddress netip.Addr)
 	}
 	if connection.ReceiveNext != 5001 {
 		t.Errorf("client ReceiveNext = %d, want 5001", connection.ReceiveNext)
+	}
+
+	if err := connection.SendData(
+		packetTransport,
+		[]byte(rawSmokePing),
+	); err != nil {
+		t.Fatalf("SendData() over raw transport: %v", err)
+	}
+	if connection.SendNext != 1001+uint32(len(rawSmokePing)) {
+		t.Errorf("client SendNext after data = %d, want %d",
+			connection.SendNext, 1001+uint32(len(rawSmokePing)))
+	}
+
+	payload, err := connection.ReceiveData(ctx, packetTransport)
+	if err != nil {
+		t.Fatalf("ReceiveData() for server ACK over raw transport: %v", err)
+	}
+	if len(payload) != 0 {
+		t.Fatalf("ACK returned payload %q, want empty", payload)
+	}
+	if connection.SendUnacknowledged != connection.SendNext {
+		t.Errorf("client SendUnacknowledged = %d after ACK, want %d",
+			connection.SendUnacknowledged, connection.SendNext)
 	}
 }
